@@ -25,9 +25,12 @@ int main(int argc, char **argv) {
 		//Guarda -1 en fd como resultado de no aberse ejecutado "bien"
     }
     /* Leer de la FIFO */
-    while (read(fd, buffer, sizeof(buffer)) > 0) {
+    int n;
+    while ((n = read(fd, buffer, sizeof(buffer) - 1)) > 0) {
 	// X5: Imprimir el texto en la pantalla
+	buffer[n] = '\0'; // el servidor escribe sin '\0' final: lo anadimos para que printf no imprima basura
 	printf("%s", buffer);
+	fflush(stdout);
     }
     close(fd); //la funcion close recibe un entero como parametro, asi que se le pasa fd
 	//TABLA DE DESCRIPTORES DE ARCHIVO, libera el que ocupe fd

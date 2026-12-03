@@ -2,7 +2,7 @@
 //
 //////////////////////////////////////////////////////////////////////
 #include <fstream>
-#include "Mundo.h"
+#include "MundoServidor.h"
 #include "glut.h"
 
 #include <stdlib.h>
@@ -12,7 +12,8 @@
 
 #include <fcntl.h> //libreria de control de archivos
 #include <unistd.h>
-#include <sys/mman.h>
+#include <sys/types.h>
+#include <sys/stat.h> // mkfifo
 
 //////////////////////////////////////////////////////////////////////
 // Construction/Destruction
@@ -25,7 +26,14 @@ CMundo::CMundo()
 
 CMundo::~CMundo()
 {
-	close(fd);
+	// Paramos el hilo que lee los comandos antes de cerrar su tuberia
+	pthread_cancel(thid1);
+	pthread_join(thid1, NULL);
+
+	close(fd);            // tuberia del logger
+	close(fd_coords);     // tuberia de coordenadas (la creo yo, asi que la borro yo)
+	unlink("tuberia_coords");
+	close(fd_comandos);   // tuberia de comandos (la crea y borra el cliente)
 }
 
 void CMundo::InitGL()
@@ -157,27 +165,19 @@ void CMundo::OnTimer(int value)
 		sprintf(buffer, "Jugador 1 marca 1 punto, lleva un total de %d puntos.\n", puntos1);
 		write(fd, buffer, strlen(buffer));
 	}
-	
+
+	// Practica 4: construir y enviar los datos al cliente. Siempre mensajes de tamano fijo (200 bytes)
+	// para que el cliente pueda leer exactamente un mensaje por cada read().
+	char cad[200];
+	memset(cad, 0, sizeof(cad));
+	sprintf(cad,"%f %f %f %f %f %f %f %f %f %f %d %d", esfera.centro.x,esfera.centro.y, jugador1.x1,jugador1.y1,jugador1.x2,jugador1.y2,jugador2.x1,jugador2.y1,jugador2.x2,jugador2.y2, puntos1, puntos2);
+	write(fd_coords, cad, sizeof(cad));
+
+	// El fin de partida se comprueba DESPUES de enviar, para que el cliente reciba el marcador final
 	if(puntos1>= 3 || puntos2 >= 3)
 	{
 		exit(0);
 	}
-	
-	//Actualizar los campos de DatosMemoriaCompartida e invocar el OnKeyboardDown()
-	datosmemcompartida->esfera = esfera;
-	datosmemcompartida->raqueta1 = jugador1;
-	
-	if(datosmemcompartida->accion == 1){
-		OnKeyboardDown('w',0,0);
-		
-	} else if(datosmemcompartida->accion == -1){
-		OnKeyboardDown('s',0,0);
-	
-	} else {
-		jugador1.velocidad.y = 0;
-	
-	}
-
 }
 
 void CMundo::OnKeyboardDown(unsigned char key, int x, int y)
@@ -191,6 +191,29 @@ void CMundo::OnKeyboardDown(unsigned char key, int x, int y)
 	case 'l':jugador2.velocidad.y=-4;break;
 	case 'o':jugador2.velocidad.y=4;break;
 
+	}
+}
+
+void* hilo_comandos(void* d){
+	CMundo* p = (CMundo*) d;
+	p->RecibeComandosJugador();
+	return NULL;
+}
+
+void CMundo::RecibeComandosJugador()
+{
+	while(1){
+		usleep(10);
+		char cad[100];
+		int n = read(fd_comandos, cad, sizeof(cad));
+		if(n <= 0) break; // el cliente cerro la tuberia (o error): terminamos el hilo
+
+		unsigned char key;
+		sscanf(cad, "%c", &key);
+		if(key== 's') jugador1.velocidad.y = -4;
+		if(key== 'w') jugador1.velocidad.y = 4;
+		if(key== 'l') jugador2.velocidad.y = -4;
+		if(key== 'o') jugador2.velocidad.y = 4;
 	}
 }
 
@@ -224,26 +247,22 @@ void CMundo::Init()
 	jugador2.g=0;
 	jugador2.x1=6;jugador2.y1=-1;
 	jugador2.x2=6;jugador2.y2=1;
-	
-	//Abrir la tubería
-	fd = open("tuberia", O_WRONLY);
-	
-	//Crear  abrir y ftrunc del fichero dedicado a la memoria compartida para el bot "mem_comp_bot""
-	fd_bot = open("mem_comp_bot", O_RDWR|O_CREAT, 0666);
-	ftruncate(fd_bot, sizeof(DatosMemCompartida));
-	datosmemcompartida = (DatosMemCompartida*)mmap(NULL, sizeof(DatosMemCompartida), PROT_READ|PROT_WRITE, MAP_SHARED, fd_bot, 0);
-	
-	
-	
-	
-	//Comprobar si se puiede abrir y la tubería da un error
-	/*
-	if(fd=open("tuberia", O_WRONLY) < 0){
-		perror("No se pudo abrir la tubería");
-	}
-	
-	*/
-	
+
 	puntos1 = 0;
-	puntos2=0;
+	puntos2 = 0;
+	
+	//Abrir la tuberia del logger (el logger ya debe estar en marcha)
+	fd = open("tuberia", O_WRONLY);
+
+	//Practica 4: crear y abrir (escritura) la tuberia de coordenadas servidor -> cliente.
+	//open() se bloquea hasta que el cliente la abra para lectura.
+	mkfifo("tuberia_coords", 0666);
+	fd_coords = open("tuberia_coords", O_WRONLY);
+
+	//Practica 4: abrir (lectura) la tuberia de comandos cliente -> servidor.
+	//La crea el cliente ANTES de abrir tuberia_coords, asi que aqui ya existe.
+	fd_comandos = open("tuberia_comandos", O_RDONLY);
+
+	//Practica 4: hilo que espera los comandos del cliente (la lectura es bloqueante)
+	pthread_create(&thid1, NULL, hilo_comandos, this); 
 }
